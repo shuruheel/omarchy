@@ -87,6 +87,32 @@ assertEqual(merged.items['style.theme'].label, 'Theme picker', 'menu user entrie
 assertEqual(merged.items['style.theme'].order, 2, 'menu preserves original order on override')
 assert(merged.items.root, 'menu injects root when merging sources')
 
+const dropInStream = [
+  `{
+    // First drop-in
+    "acme": { "label": "Acme" },
+    "acme.setup": { "label": "Setup", "action": "acme-setup" },
+  }`,
+  `{ broken jsonc`,
+  `{
+    // Later drop-in overrides earlier drop-in
+    "acme.setup": { "label": "Configure", "action": "acme-configure" }
+  }`
+].join('\x1e')
+const dropIns = menu.parseMenuDropIns(dropInStream)
+assertEqual(dropIns.length, 3, 'menu skips malformed drop-in fragments individually')
+assertDeepEqual(menu.parseMenuDropIns(''), [], 'menu returns no rows for an empty drop-in stream')
+const mergedWithDropIns = menu.mergeMenuSources(
+  parsed,
+  [menu.normalizeItem('acme.setup', { label: 'My Acme', action: 'custom-acme' })],
+  'Go',
+  dropIns
+)
+assertEqual(mergedWithDropIns.items.acme.label, 'Acme', 'menu merges drop-in entries between defaults and user file')
+assertEqual(mergedWithDropIns.items['acme.setup'].label, 'My Acme', 'menu user file overrides drop-in entries')
+assertEqual(mergedWithDropIns.items['acme.setup'].action, 'custom-acme', 'menu user file overrides drop-in actions')
+assertEqual(mergedWithDropIns.items['style.theme'].label, 'Themes', 'menu keeps shipped defaults alongside drop-ins')
+
 assertEqual(menu.slugify('Power Saver!'), 'power-saver', 'menu slugifies provider rows')
 assertEqual(menu.pathFor(merged.items, 'style.theme'), 'Style › Theme picker', 'menu builds item paths')
 assertEqual(menu.parentPathFor(merged.items, 'style.theme'), 'Style', 'menu builds parent paths')

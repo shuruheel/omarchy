@@ -55,11 +55,7 @@ An action row can name another entry with `alt:` to stand in for it while Alt is
 
 ## Load and merge
 
-`mergeMenuSources` overlays user entries on the defaults per key: reusing a
-shipped id replaces only the fields you declare, so an extension can retitle
-or re-icon a row without re-declaring its action, and an overridden entry
-keeps its original position in the list. New ids append. A `root` entry is
-injected if neither file declares one.
+`mergeMenuSources` overlays entries per key in precedence order: `default/omarchy/omarchy-menu.jsonc`, then sorted `*.jsonc` drop-in fragments from `$OMARCHY_PATH/menu.d/` and `~/.config/omarchy/extensions/omarchy-menu.d/`, then `~/.config/omarchy/extensions/omarchy-menu.jsonc`. Malformed drop-in fragments are skipped individually without affecting other entries. Reusing a shipped id replaces only the fields you declare, so an extension or drop-in can retitle or re-icon a row without re-declaring its action, and an overridden entry keeps its original position in the list. New ids append. A `root` entry is injected if no source declares one.
 
 The sample extension at `config/omarchy/extensions/omarchy-menu.jsonc`
 (refreshed into `~/.config/`) documents the format in its header and ships
