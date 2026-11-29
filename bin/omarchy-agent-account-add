@@ -121,6 +121,7 @@ default_if_unset() {
   if [[ -z $(omarchy-default-agent) ]]; then
     mkdir -p "$HOME/.config/omarchy/defaults"
     printf '%s\n' "$1" >"$HOME/.config/omarchy/defaults/agent"
+    omarchy-hook default-agent-set "$1" >/dev/null || true
   fi
 }
 
@@ -157,9 +158,13 @@ finish() {
 # ones for the others. If the choice can't be saved, the accounts are still
 # added and say so.
 announce_added() {
-  local added newest used
+  local added newest used added_home
   added=$(jq -r 'map(.label + (if .email != "" then " (" + .email + ")" else "" end)) | join(", ")' <<<"$1")
   newest=$(jq -c 'last' <<<"$1")
+  while IFS= read -r added_home; do
+    [[ -n $added_home ]] || continue
+    omarchy-hook agent-account-add "$provider" "$added_home" >/dev/null || true
+  done < <(jq -r '.[].home // empty' <<<"$1")
   if used=$(omarchy-agent-account-state use "$provider" "$(jq -r .id <<<"$newest")"); then
     omarchy-agent-usage-update --force "$provider" >/dev/null 2>&1 &
     finish "$(omarchy-i18n agents.added "$added")" more "$(jq -r .label <<<"$newest")"
@@ -460,6 +465,7 @@ fi
 if ! primary_signed_in "$provider"; then
   say "$(omarchy-i18n agents.signInBrowser "$name")"
   if login && primary_signed_in "$provider"; then
+    omarchy-hook agent-account-add "$provider" "$HOME/.$provider" >/dev/null || true
     default_if_unset "$provider"
     omarchy-agent-usage-update --force "$provider" >/dev/null 2>&1 &
     finish "$(omarchy-i18n agents.signedIn "$name")" ready
