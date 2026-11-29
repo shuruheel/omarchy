@@ -1,0 +1,76 @@
+#!/bin/bash
+
+# omarchy:summary=Get or set the default AI memory provider
+# omarchy:args=[provider|none]
+# omarchy:examples=omarchy default memory | omarchy default memory <provider> | omarchy default memory none
+
+set -e
+
+if (($# > 1)); then
+  echo "Usage: omarchy default memory [provider|none]" >&2
+  exit 1
+fi
+
+config="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/defaults/memory"
+
+if (($# == 0)); then
+  if [[ ! -s $config ]]; then
+    echo "No memory provider configured. Select one in Setup > Defaults > Memory." >&2
+    exit 1
+  fi
+  read -r provider < "$config"
+  if [[ ! $provider =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+    echo "Invalid memory provider: $provider" >&2
+    exit 1
+  fi
+  echo "$provider"
+  exit 0
+fi
+
+provider=$1
+
+if [[ $provider != "none" && ! $provider =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  echo "Invalid memory provider: $provider" >&2
+  exit 1
+fi
+
+previous=""
+if [[ -s $config ]]; then
+  read -r previous < "$config"
+fi
+
+if [[ $provider == "none" ]]; then
+  if [[ -n $previous && $previous =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+    if omarchy-cmd-present "omarchy-memory-$previous"; then
+      "omarchy-memory-$previous" uninstall-all || true
+    fi
+  fi
+  rm -f "$config"
+  omarchy-hook default-memory-set none >/dev/null 2>&1 || true
+  exit 0
+fi
+
+installer="omarchy-install-memory-$provider"
+helper="omarchy-memory-$provider"
+if omarchy-cmd-missing "$installer" && omarchy-cmd-missing "$helper"; then
+  echo "No installer available for memory provider: $provider" >&2
+  exit 1
+fi
+
+# Uninstall the previous provider's agent wiring before activating the new one
+# so two providers' session hooks never run at the same time.
+if [[ -n $previous && $previous != "$provider" && $previous =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  if omarchy-cmd-present "omarchy-memory-$previous"; then
+    "omarchy-memory-$previous" uninstall-all || true
+  fi
+fi
+
+mkdir -p "$(dirname "$config")"
+printf '%s\n' "$provider" > "$config"
+omarchy-hook default-memory-set "$provider" >/dev/null 2>&1 || true
+
+if ! omarchy-cmd-missing "$installer"; then
+  omarchy-launch-floating-terminal-with-presentation "$installer"
+else
+  omarchy-launch-floating-terminal-with-presentation "$helper connect"
+fi
