@@ -45,6 +45,7 @@ Item {
   function refresh() {
     defaultMenuFile.reload()
     userMenuFile.reload()
+    root.reloadDropIns()
     languageFile.reload()
     menuCatalogFile.reload()
     root.refreshKeybindings()
@@ -58,6 +59,8 @@ Item {
   // the user file on top of the defaults, so the keybind → IPC → visible
   // path doesn't have to shell out to bash + jq on every open.
   property string defaultMenuPath: omarchyPath + "/default/omarchy/omarchy-menu.jsonc"
+  property string systemMenuDropInDir: omarchyPath + "/menu.d"
+  property string userMenuDropInDir: Quickshell.env("HOME") + "/.config/omarchy/extensions/omarchy-menu.d"
   property string userMenuPath: Quickshell.env("HOME") + "/.config/omarchy/extensions/omarchy-menu.jsonc"
   // Display language for the shipped rows. The code lives in
   // ~/.config/omarchy/language (omarchy-language owns it); a missing file
@@ -68,12 +71,18 @@ Item {
   property var menuCatalog: ({})
   readonly property string languagePath: Quickshell.env("OMARCHY_LANGUAGE_FILE") || ((Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/omarchy/language")
   property var defaultMenuItems: []
+  property var dropInMenuItems: []
   property var userMenuItems: []
-  // Whether each file has answered once, loaded or (the user's) missing. At
-  // startup both arrive separately, and evaluating guards for the first alone
-  // would run the whole batch twice; an open before then evaluates anyway.
+  // Whether each source has answered once, loaded or missing. At startup they
+  // arrive separately, and evaluating guards for the first alone would run the
+  // whole batch more than once; an open before then evaluates anyway.
   property bool defaultMenuSettled: false
+  property bool dropInMenuSettled: false
   property bool userMenuSettled: false
+  property bool systemDropInChecked: false
+  property bool userDropInChecked: false
+  property bool dropInDirPresent: false
+  property bool dropInRefreshPending: false
   property bool opened: false
   property string mode: "menu"
   readonly property bool dmenuActive: mode === "select" || mode === "input" || mode === "keybindings"
@@ -323,14 +332,14 @@ Item {
     // "Go" label comes from the catalog's root entry; the merge only uses
     // it for the injected row, never over a user-supplied heading.
     var rootCatalog = root.menuCatalog.root
-    var mergedMenu = MenuModel.mergeMenuSources(translatedDefaults, root.userMenuItems, rootCatalog && rootCatalog.label)
+    var mergedMenu = MenuModel.mergeMenuSources(translatedDefaults, root.userMenuItems, rootCatalog && rootCatalog.label, root.dropInMenuItems)
     root.providerRevision += 1
     root.providersLoaded = ({})
     root.providerQueue = []
     root.items = mergedMenu.items
     root.itemOrder = mergedMenu.itemOrder
     root.rowsLoaded = true
-    if (!skipGuards && root.defaultMenuSettled && root.userMenuSettled) root.evaluateGuards()
+    if (!skipGuards && root.defaultMenuSettled && root.userMenuSettled && root.dropInMenuSettled) root.evaluateGuards()
     if (root.opened) {
       root.rebuildDisplay()
       if (!root.dmenuActive) {
@@ -1341,7 +1350,7 @@ Item {
     printErrors: false
     onLoaded: { root.defaultMenuItems = MenuModel.keepMenuRows(root.defaultMenuItems, text(), true); root.defaultMenuSettled = true; root.rebuildItemsFromSources() }
     // A user file that loaded first held its evaluation for this one.
-    onLoadFailed: { root.defaultMenuSettled = true; if (root.userMenuSettled) root.evaluateGuards() }
+    onLoadFailed: { root.defaultMenuSettled = true; if (root.userMenuSettled && root.dropInMenuSettled) root.evaluateGuards() }
     onFileChanged: reload()
   }
 
@@ -1353,6 +1362,103 @@ Item {
     onLoaded: { root.userMenuItems = MenuModel.keepMenuRows(root.userMenuItems, text(), false); root.userMenuSettled = true; root.rebuildItemsFromSources() }
     onLoadFailed: { root.userMenuItems = []; root.userMenuSettled = true; root.rebuildItemsFromSources() }
     onFileChanged: reload()
+  }
+
+  function maybeStartInitialDropInLoad() {
+    if (!root.systemDropInChecked || !root.userDropInChecked) return
+    if (root.dropInDirPresent) {
+      root.reloadDropIns()
+    } else {
+      root.dropInMenuItems = []
+      root.dropInMenuSettled = true
+      root.rebuildItemsFromSources()
+    }
+  }
+
+  function reloadDropIns() {
+    if (dropInMenuLoader.running) {
+      root.dropInRefreshPending = true
+      return
+    }
+    root.dropInRefreshPending = false
+    dropInMenuLoader.collected = ""
+    dropInMenuLoader.running = true
+  }
+
+  Timer {
+    id: dropInReloadTimer
+    interval: 50
+    repeat: false
+    onTriggered: root.reloadDropIns()
+  }
+
+  // Drop-in menu fragments from $OMARCHY_PATH/menu.d/*.jsonc and
+  // ~/.config/omarchy/extensions/omarchy-menu.d/*.jsonc merge in sorted order
+  // between the shipped defaults and the user's omarchy-menu.jsonc. Watching
+  // both directories avoids spawning bash at startup when neither exists and
+  // picks up added or removed fragments live without restarting the shell.
+  FileView {
+    id: systemMenuDropInWatcher
+    path: root.systemMenuDropInDir
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      if (!root.systemDropInChecked) {
+        root.systemDropInChecked = true
+        root.maybeStartInitialDropInLoad()
+      }
+    }
+    onLoadFailed: function(error) {
+      if (error !== FileViewError.FileNotFound) root.dropInDirPresent = true
+      if (!root.systemDropInChecked) {
+        root.systemDropInChecked = true
+        root.maybeStartInitialDropInLoad()
+      }
+    }
+    onFileChanged: { reload(); dropInReloadTimer.restart() }
+  }
+
+  FileView {
+    id: userMenuDropInWatcher
+    path: root.userMenuDropInDir
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      if (!root.userDropInChecked) {
+        root.userDropInChecked = true
+        root.maybeStartInitialDropInLoad()
+      }
+    }
+    onLoadFailed: function(error) {
+      if (error !== FileViewError.FileNotFound) root.dropInDirPresent = true
+      if (!root.userDropInChecked) {
+        root.userDropInChecked = true
+        root.maybeStartInitialDropInLoad()
+      }
+    }
+    onFileChanged: { reload(); dropInReloadTimer.restart() }
+  }
+
+  Process {
+    id: dropInMenuLoader
+    property string collected: ""
+    command: [
+      "bash", "-c",
+      "LC_ALL=C; shopt -s nullglob; for dir in \"$1\" \"$2\"; do [[ -d $dir ]] || continue; for f in \"$dir\"/*.jsonc; do [[ -f $f && -r $f ]] || continue; cat \"$f\"; printf '\\036'; done; done",
+      "_", root.systemMenuDropInDir, root.userMenuDropInDir
+    ]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: dropInMenuLoader.collected = text
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode === 0 && exitStatus === 0) {
+        root.dropInMenuItems = MenuModel.parseMenuDropIns(dropInMenuLoader.collected)
+      }
+      root.dropInMenuSettled = true
+      root.rebuildItemsFromSources()
+      if (root.dropInRefreshPending) Qt.callLater(function() { root.reloadDropIns() })
+    }
   }
 
   // The language choice and its catalog are watched the same way, so

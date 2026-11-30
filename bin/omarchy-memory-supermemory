@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+
+# omarchy:summary=Omarchy AI memory adapter for Supermemory
+# omarchy:args=<connect|install|uninstall|uninstall-all|status> [args...]
+# omarchy:hidden=true
+
+set -euo pipefail
+
+MCP_NAME="supermemory"
+MCP_URL="${SUPERMEMORY_MCP_URL:-https://api.supermemory.ai/mcp}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/supermemory"
+ENV_FILE="$CONFIG_DIR/env"
+
+load_env() {
+  if [[ -f "$ENV_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$ENV_FILE"
+  fi
+}
+
+install_agent() {
+  local agent="$1"
+  local home="${2:-}"
+  load_env
+  case "$agent" in
+    claude)
+      [[ -n "$home" ]] && export CLAUDE_CONFIG_DIR="$home"
+      command -v claude >/dev/null 2>&1 || return 0
+      if ! claude mcp get "$MCP_NAME" >/dev/null 2>&1; then
+        claude mcp add --scope user --transport http "$MCP_NAME" "$MCP_URL" >/dev/null
+      fi
+      ;;
+    codex)
+      [[ -n "$home" ]] && export CODEX_HOME="$home"
+      command -v codex >/dev/null 2>&1 || return 0
+      if ! codex mcp get "$MCP_NAME" --json >/dev/null 2>&1; then
+        codex mcp add "$MCP_NAME" -- npx -y mcp-remote "$MCP_URL" >/dev/null
+      fi
+      ;;
+    agy)
+      command -v agy >/dev/null 2>&1 || return 0
+      if ! agy mcp list 2>/dev/null | awk '{print $1}' | grep -qx "$MCP_NAME"; then
+        agy mcp add "$MCP_NAME" -- npx -y mcp-remote "$MCP_URL" >/dev/null
+      fi
+      ;;
+    opencode)
+      command -v jq >/dev/null 2>&1 || return 0
+      local cfg_dir="${home:-${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}}"
+      local cfg_file="$cfg_dir/opencode.json"
+      mkdir -p "$cfg_dir"
+      local tmp_file
+      tmp_file="$(mktemp)"
+      if [[ -s "$cfg_file" ]]; then
+        jq --arg name "$MCP_NAME" --arg url "$MCP_URL" \
+          '.mcp = (.mcp // {}) | if .mcp[$name] then . else .mcp[$name] = {type:"remote",url:$url,enabled:true} end' \
+          "$cfg_file" >"$tmp_file"
+      else
+        jq -n --arg name "$MCP_NAME" --arg url "$MCP_URL" \
+          '{mcp:{($name):{type:"remote",url:$url,enabled:true}}}' >"$tmp_file"
+      fi
+      chmod 600 "$tmp_file"
+      mv "$tmp_file" "$cfg_file"
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
+uninstall_agent() {
+  local agent="$1"
+  local home="${2:-}"
+  case "$agent" in
+    claude)
+      [[ -n "$home" ]] && export CLAUDE_CONFIG_DIR="$home"
+      if command -v claude >/dev/null 2>&1; then
+        claude mcp remove --scope user "$MCP_NAME" >/dev/null 2>&1 || true
+      fi
+      ;;
+    codex)
+      [[ -n "$home" ]] && export CODEX_HOME="$home"
+      if command -v codex >/dev/null 2>&1; then
+        codex mcp remove "$MCP_NAME" >/dev/null 2>&1 || true
+      fi
+      ;;
+    agy)
+      if command -v agy >/dev/null 2>&1; then
+        agy mcp remove "$MCP_NAME" >/dev/null 2>&1 || true
+      fi
+      ;;
+    opencode)
+      command -v jq >/dev/null 2>&1 || return 0
+      local cfg_dir="${home:-${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}}"
+      local cfg_file="$cfg_dir/opencode.json"
+      [[ -s "$cfg_file" ]] || return 0
+      local tmp_file
+      tmp_file="$(mktemp)"
+      jq --arg name "$MCP_NAME" 'if .mcp then .mcp |= del(.[$name]) else . end' "$cfg_file" >"$tmp_file"
+      chmod 600 "$tmp_file"
+      mv "$tmp_file" "$cfg_file"
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
+for_each_account_home() {
+  local action="$1"
+  for agent in claude codex; do
+    if command -v omarchy-agent-account-state >/dev/null 2>&1; then
+      local found_any=false
+      while IFS=$'\t' read -r _ home _; do
+        [[ -n $home ]] || continue
+        found_any=true
+        ("$action" "$agent" "$home") || true
+      done < <(omarchy-agent-account-state homes "$agent" 2>/dev/null || true)
+      if [[ "$found_any" == "false" ]]; then
+        ("$action" "$agent") || true
+      fi
+    else
+      ("$action" "$agent") || true
+    fi
+  done
+  ("$action" agy) || true
+  ("$action" opencode) || true
+}
+
+connect_provider() {
+  mkdir -p "$CONFIG_DIR"
+  chmod 700 "$CONFIG_DIR"
+  if [[ -z "${SUPERMEMORY_API_KEY:-}" && ! -s "$ENV_FILE" ]]; then
+    echo "Enter your Supermemory API key (from https://console.supermemory.ai):"
+    read -r -s key
+    echo
+    if [[ -n "$key" ]]; then
+      umask 077
+      printf 'export SUPERMEMORY_API_KEY=%q\n' "$key" > "$ENV_FILE"
+    fi
+  fi
+  for_each_account_home install_agent
+  echo "Supermemory configured for installed coding agents."
+}
+
+status_provider() {
+  load_env
+  local connected="false"
+  if [[ -n "${SUPERMEMORY_API_KEY:-}" ]]; then
+    connected="true"
+  fi
+  if [[ "${1:-}" == "--json" ]]; then
+    printf '{"provider":"supermemory","connected":%s,"endpoint":"%s"}\n' "$connected" "$MCP_URL"
+  else
+    echo "provider: supermemory"
+    echo "connected: $connected"
+    echo "endpoint: $MCP_URL"
+  fi
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  connect)
+    connect_provider
+    ;;
+  status)
+    status_provider "${1:-}"
+    ;;
+  install)
+    [[ $# -ge 1 && $# -le 2 ]] || { echo "Usage: omarchy-memory-supermemory install <agent> [home]" >&2; exit 1; }
+    install_agent "$1" "${2:-}"
+    ;;
+  uninstall)
+    [[ $# -ge 1 && $# -le 2 ]] || { echo "Usage: omarchy-memory-supermemory uninstall <agent> [home]" >&2; exit 1; }
+    uninstall_agent "$1" "${2:-}"
+    ;;
+  uninstall-all)
+    for_each_account_home uninstall_agent
+    ;;
+  *)
+    echo "Usage: omarchy-memory-supermemory <connect|install <agent> [home]|uninstall <agent> [home]|uninstall-all|status [--json]>" >&2
+    exit 1
+    ;;
+esac

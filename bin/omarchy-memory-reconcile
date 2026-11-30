@@ -1,0 +1,24 @@
+#!/bin/bash
+
+# omarchy:summary=Wire the active default AI memory provider into a coding agent
+# omarchy:args=<agent> [home]
+# omarchy:hidden=true
+
+set -e
+
+if (($# < 1 || $# > 2)); then
+  echo "Usage: omarchy-memory-reconcile <agent> [home]" >&2
+  exit 1
+fi
+
+provider=$(omarchy-default-memory 2>/dev/null) || exit 0
+helper="omarchy-memory-$provider"
+omarchy-cmd-present "$helper" || exit 0
+
+agent=$1
+home=${2:-}
+if [[ -n $home ]]; then
+  "$helper" install "$agent" "$home"
+else
+  "$helper" install "$agent"
+fi

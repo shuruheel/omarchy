@@ -75,6 +75,23 @@ function readMenuJsonc(raw) {
   return out
 }
 
+// Parse a sequence of JSONC documents separated by ASCII Record Separator
+// (\x1e) from system and user menu drop-in directories. Malformed files are
+// skipped individually so one bad drop-in cannot break the rest of the menu.
+function parseMenuDropIns(stream) {
+  if (!stream) return []
+  var parts = String(stream).split("\x1e")
+  var combined = []
+  for (var i = 0; i < parts.length; i++) {
+    var chunk = parts[i]
+    if (!chunk || !chunk.trim()) continue
+    var rows = readMenuJsonc(chunk)
+    if (!rows) continue
+    for (var j = 0; j < rows.length; j++) combined.push(rows[j])
+  }
+  return combined
+}
+
 // The rows a watched menu file leaves after a read. An update, a checkout or
 // an editor's save can be read mid-write, and that read must not replace good
 // rows with nothing, so it keeps the previous ones until a later read finds
@@ -88,12 +105,14 @@ function keepMenuRows(previous, raw, required) {
 
 // The root row has no JSONC entry, so the merge injects it when neither
 // source supplies one; only then does rootLabel (the catalog's translation
-// of "Go") apply. A root row from either source keeps its own label, so a
+// of "Go") apply. A root row from any source keeps its own label, so a
 // user-supplied heading is never overwritten by the catalog.
-function mergeMenuSources(defaultItems, userItems, rootLabel) {
+//
+// Merge precedence: defaultItems -> dropInItems (system + user *.jsonc) -> userItems.
+function mergeMenuSources(defaultItems, userItems, rootLabel, dropInItems) {
   var nextItems = ({})
   var nextOrder = []
-  var sources = [defaultItems || [], userItems || []]
+  var sources = [defaultItems || [], dropInItems || [], userItems || []]
 
   for (var s = 0; s < sources.length; s++) {
     var src = sources[s]
@@ -462,6 +481,7 @@ var GUARD_READERS = [
   "omarchy-default-editor",
   "omarchy-default-terminal",
   "omarchy-default-dictation",
+  "omarchy-default-memory",
   "omarchy-dns",
   "omarchy-dock position",
   "omarchy-dock visibility",
@@ -751,6 +771,7 @@ if (typeof module !== "undefined") {
     normalizeAliases: normalizeAliases,
     normalizeItem: normalizeItem,
     parseMenuJsonc: parseMenuJsonc,
+    parseMenuDropIns: parseMenuDropIns,
     keepMenuRows: keepMenuRows,
     mergeMenuSources: mergeMenuSources,
     mergeAppRows: mergeAppRows,
